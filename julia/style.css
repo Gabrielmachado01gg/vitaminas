@@ -258,3 +258,11 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.8; strok
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
 }
+
+/* Lembretes */
+.rem-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--shadow); padding: 16px; margin-bottom: 14px; }
+.rem-card h2 { font-size: 17px; margin-bottom: 2px; }
+.rem-card > .muted { font-size: 14px; margin-bottom: 8px; }
+.rem-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 16px; }
+.rem-row input { font-size: 17px; padding: 8px 12px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--bg); color: var(--text); min-height: 44px; }
+.rem-card .note { font-size: 14px; color: var(--muted); margin-top: 10px; }

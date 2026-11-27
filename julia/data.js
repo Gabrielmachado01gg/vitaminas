@@ -98,6 +98,7 @@ window.PLAN = {
     { id: 'fc', slip: 'fc', titulo: 'Ferro e cálcio separados', dica: 'Ferro: salsa, brócolis, feijão preto, carne vermelha, espinafre. Não junte com leite, queijo ou iogurte.', botao: 'Juntei ferro e cálcio' },
     { id: 'prib', slip: 'prib', titulo: 'Sem embutidos', dica: 'Salame, copa, mortadela, peito de peru, presunto, linguiça.', botao: 'Comi embutido' },
     { id: 'ultra', slip: 'ultra', titulo: 'Sem doces e ultraprocessados', dica: 'Doces, refrigerante, salgadinho, biscoito recheado, comida muito gordurosa.', botao: 'Comi doce ou ultraprocessado' },
+    { id: 'mov', slip: 'mov', titulo: 'Me mexer um pouco', dica: 'Qualquer atividade física no dia já conta.', botao: 'Não fiz exercício' },
     { id: 'agua', titulo: 'Água em dia', dica: 'Copo em jejum + 3 vezes 500 ml.' },
     { id: 'dia', titulo: 'Dia completo', dica: 'Todas as refeições, água e itens do dia marcados.' }
   ],
@@ -115,8 +116,8 @@ window.PLAN = {
     'Cuidar de você é uma forma de amor. Continue, meu amor. Estou sempre contigo.'
   ],
   escorregou: [
-    'Tudo bem, acontece com todo mundo. Anotei. Amanhã é um novo dia e eu estou contigo. Te amo.',
+    'Tudo bem, acontece com todo mundo. Amanhã é um novo dia e eu estou contigo. Te amo.',
     'Sem culpa, minha linda. Um deslize não apaga tudo o que você já fez. Eu te amo.',
-    'Anotado! O importante é voltar pro seu caminho, e você sempre volta. Te amo.'
+    'O importante é voltar pro seu caminho, e você sempre volta. Te amo.'
   ]
 };

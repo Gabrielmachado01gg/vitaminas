@@ -8,10 +8,17 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (s && s.log) return { log: s.log, won: s.won || {}, seenDone: s.seenDone || {} };
+      if (s && s.log) return { log: s.log, won: s.won || {}, seenDone: s.seenDone || {}, rem: s.rem };
     } catch (e) { /* storage indisponível */ }
     return { log: {}, won: {}, seenDone: {} };
   }
+  const REM_DEFAULT = [
+    { name: '1 copo de água em jejum', time: '07:30' },
+    { name: '500 ml de água', time: '10:00' },
+    { name: '500 ml de água', time: '14:30' },
+    { name: '500 ml de água', time: '17:30' }
+  ];
+  if (!Array.isArray(state.rem) || state.rem.length !== 4) state.rem = REM_DEFAULT.map((x) => ({ ...x }));
   function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* ignora */ } }
 
   /* ---------- Datas ---------- */
@@ -66,10 +73,26 @@
     return d;
   }
   const stepDone = (d, s) => !!d && (s.type === 'jejum' ? !!d.jejum : s.type === 'water' ? !!d.w[+s.id[1]] : !!d.meals[s.id] && !!d.meals[s.id].done);
+  // "Todo dia" marca sozinho conforme o que foi anotado nas refeições. Tocar manualmente sobrepõe.
+  const AUTO_RE = { aveia: /aveia/, sementes: /linha[cç]a|chia|semente/, frutas: /fruta|banana|ma[cç][aã]/, verduras: /verdura|legume|salada|salsa/ };
+  function autoDaily(d) {
+    const out = {};
+    if (d.jejum) out.psyllium = true;
+    for (const [id, m] of Object.entries(d.meals)) {
+      if (!m || !m.done || m.opt === 'outro') continue;
+      const list = id === 'cafe' ? P.cafe : id === 'lanche' ? P.lanche : id === 'jantar' ? P.jantar : [];
+      const o = list.find((x) => x.id === m.opt);
+      const txt = o ? (o.title + ' ' + o.items.join(' ')).toLowerCase() : '';
+      for (const k of Object.keys(AUTO_RE)) if (AUTO_RE[k].test(txt)) out[k] = true;
+      if (m.opt === 'builder' || m.opt === 'j-igual') out.verduras = true;
+    }
+    return out;
+  }
+  const dailyOn = (d, id) => (d.daily[id] !== undefined ? !!d.daily[id] : !!autoDaily(d)[id]);
   function progressOf(key) {
     const d = day(key, false);
     if (!d) return { done: 0, total: TOTAL };
-    const done = STEPS.filter((s) => stepDone(d, s)).length + DAILY.filter((x) => d.daily[x.id]).length;
+    const done = STEPS.filter((s) => stepDone(d, s)).length + DAILY.filter((x) => dailyOn(d, x.id)).length;
     return { done, total: TOTAL };
   }
   const mealsLogged = (d) => !!d && Object.values(d.meals).some((m) => m && m.done);
@@ -236,7 +259,7 @@
     }).join('');
 
     const dailyRows = DAILY.map((x) => {
-      const on = !!d.daily[x.id];
+      const on = dailyOn(d, x.id);
       return `<li><button class="row${on ? ' done' : ''}" data-act="daily" data-id="${x.id}" aria-pressed="${on}">
         <span class="info"><span class="title">${x.t}</span><span class="sub">${on ? 'Feito' : x.s}</span></span>
         <span class="check">${IC.check}</span></button></li>`;
@@ -386,12 +409,15 @@
     const a = e.target.closest('[data-act]');
     if (!a) return;
     const act = a.dataset.act;
+    if (act === 'rem-on') return remEnable();
+    if (act === 'rem-off') return remDisable();
+    if (act === 'rem-test') return remTest();
     if (act === 'today') { cur = todayKey(); return renderToday(); }
     if (tab === 'hoje') {
       const d = day(cur, true);
-      if (act === 'jejum') { d.jejum = !d.jejum; d.daily.psyllium = d.jejum ? true : d.daily.psyllium; after(cur); return refreshToday(); }
+      if (act === 'jejum') { d.jejum = !d.jejum; after(cur); return refreshToday(); }
       if (act === 'water') { const i = +a.dataset.i; d.w[i] = !d.w[i]; after(cur); return refreshToday(); }
-      if (act === 'daily') { d.daily[a.dataset.id] = !d.daily[a.dataset.id]; after(cur); return refreshToday(); }
+      if (act === 'daily') { d.daily[a.dataset.id] = !dailyOn(d, a.dataset.id); after(cur); return refreshToday(); }
       if (act === 'meal') return openMeal(a.dataset.id);
       if (act === 'slip') {
         const k = a.dataset.id;
@@ -403,6 +429,12 @@
     }
     if (tab === 'semana' && act === 'editday') { cur = a.dataset.day; return go('hoje'); }
     if (tab === 'semana' && act === 'pickday') { weekSel = a.dataset.day; return renderWeek(); }
+  });
+
+  view.addEventListener('change', (e) => {
+    const t = e.target.closest('[data-rem]');
+    if (!t || !/^\d\d:\d\d$/.test(t.value)) return;
+    state.rem[+t.dataset.rem].time = t.value; save(); remSyncSoon();
   });
 
   /* ---------- Desafios / Semana ---------- */
@@ -462,6 +494,110 @@
         <ul class="list">${chs}</ul></section>`;
   }
 
+
+  /* ---------- Lembretes de água (notificações push) ---------- */
+  const WORKER_URL = 'https://vitaminas-avisos.gabrielolwmachado.workers.dev';
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  let remMsg = '', remBusy = false;
+  const urlB64 = (b64) => {
+    const p = (b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+    return Uint8Array.from(atob(p), (c) => c.charCodeAt(0));
+  };
+  async function api(path, body) {
+    const r = await fetch(WORKER_URL + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(path + ' ' + r.status);
+    return r.json();
+  }
+  let vapidKey = null;
+  async function getKey() {
+    if (vapidKey) return vapidKey;
+    const r = await fetch(WORKER_URL + '/key');
+    if (!r.ok) throw new Error('key ' + r.status);
+    vapidKey = (await r.json()).key;
+    return vapidKey;
+  }
+  const sameKey = (sub, key) => {
+    const k = sub.options && sub.options.applicationServerKey;
+    if (!k) return true;
+    const a = new Uint8Array(k), b = urlB64(key);
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  };
+  async function ensureSub(create) {
+    const reg = await navigator.serviceWorker.ready;
+    const key = await getKey();
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && !sameKey(sub, key)) { await sub.unsubscribe(); sub = null; }
+    if (!sub && create) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(key) });
+    return sub;
+  }
+  async function getSub() {
+    if (!pushSupported) return null;
+    const reg = await navigator.serviceWorker.ready;
+    return reg.pushManager.getSubscription();
+  }
+  const tzName = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'; } catch (e) { return 'America/Sao_Paulo'; } };
+  const remItems = () => state.rem.filter((r) => /^\d\d:\d\d$/.test(r.time)).map((r) => ({ name: r.name, time: r.time }));
+  async function remSync() {
+    try {
+      if (!(await getSub()) || Notification.permission !== 'granted') return;
+      const sub = await ensureSub(true);
+      await api('/subscribe', { subscription: sub.toJSON(), items: remItems(), tz: tzName() });
+    } catch (e) { /* tenta de novo na próxima mudança */ }
+  }
+  let remTimer = null;
+  function remSyncSoon() { clearTimeout(remTimer); remTimer = setTimeout(remSync, 800); }
+
+  async function remUI() {
+    const on = document.getElementById('rem-on'), off = document.getElementById('rem-off'), test = document.getElementById('rem-test'), msg = document.getElementById('rem-msg');
+    if (!on) return;
+    let active = false;
+    if (!pushSupported) {
+      on.hidden = true;
+      msg.textContent = isIOS && !isStandalone ? 'Para receber lembretes, abra o app pelo ícone na Tela de Início (Compartilhar > Adicionar à Tela de Início).' : 'Este aparelho não aceita lembretes.';
+    } else {
+      try { active = !!(await getSub()) && Notification.permission === 'granted'; } catch (e) { /* ignora */ }
+      on.hidden = active; off.hidden = !active; test.hidden = !active;
+      on.disabled = remBusy;
+      msg.textContent = remMsg || (active ? 'Lembretes ligados.' : '');
+    }
+  }
+  async function remEnable() {
+    if (remBusy) return;
+    remBusy = true; remMsg = ''; remUI();
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { remMsg = 'Sem permissão não dá para avisar. Libere em Ajustes do iPhone > Notificações > Meu plano.'; return; }
+      const sub = await ensureSub(true);
+      await api('/subscribe', { subscription: sub.toJSON(), items: remItems(), tz: tzName() });
+      const t = await api('/test', { endpoint: sub.endpoint }).catch(() => null);
+      remMsg = t && t.ok ? 'Pronto! Enviei um aviso de teste agora.' : 'Lembretes ligados, mas o aviso de teste falhou.';
+    } catch (e) {
+      remMsg = 'Não consegui ligar os lembretes. Confira a internet e tente de novo.';
+    } finally { remBusy = false; remUI(); }
+  }
+  async function remDisable() {
+    if (remBusy) return;
+    remBusy = true; remMsg = ''; remUI();
+    try {
+      const sub = await getSub();
+      if (sub) { await api('/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+      remMsg = 'Lembretes desligados.';
+    } catch (e) { remMsg = 'Não consegui desligar agora. Tente de novo.'; }
+    finally { remBusy = false; remUI(); }
+  }
+  async function remTest() {
+    try {
+      remMsg = 'Enviando aviso de teste...'; remUI();
+      const sub = await ensureSub(true);
+      await api('/subscribe', { subscription: sub.toJSON(), items: remItems(), tz: tzName() });
+      const r = await api('/test', { endpoint: sub.endpoint });
+      remMsg = r.ok ? 'Aviso de teste enviado.' : `O teste falhou (${r.status}).`;
+    } catch (e) { remMsg = 'Não consegui falar com o servidor agora.'; }
+    remUI();
+  }
+
   /* ---------- Plano ---------- */
   function renderPlan() {
     const opts = (arr) => arr.map((o) => `<div class="opt"><b>${esc(o.title)}</b><ul class="bul">${o.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></div>`).join('');
@@ -469,6 +605,17 @@
     view.innerHTML = `
       <header class="top"><p class="eyebrow">Da nutricionista Suzyane</p><h1>Seu plano</h1></header>
 
+      <section class="rem-card">
+        <h2>Lembretes de água</h2>
+        <p class="muted">Um aviso no celular na hora de beber. Mude os horários como preferir.</p>
+        ${state.rem.map((r, i) => `<label class="rem-row"><span>${esc(r.name)}</span><input type="time" data-rem="${i}" value="${r.time}"></label>`).join('')}
+        <div class="sheet-actions">
+          <button class="btn block" id="rem-on" type="button" data-act="rem-on">Ativar lembretes</button>
+          <button class="btn block ghost" id="rem-test" type="button" data-act="rem-test" hidden>Enviar aviso de teste</button>
+          <button class="link" id="rem-off" type="button" data-act="rem-off" hidden>Desligar lembretes</button>
+        </div>
+        <p class="note" id="rem-msg"></p>
+      </section>
       <details class="acc" open><summary>Ao acordar</summary><div class="body"><p>${esc(P.chaJejum)}</p></div></details>
       <details class="acc"><summary>Café da manhã</summary><div class="body"><p class="muted">Escolha uma opção.</p>${opts(P.cafe)}</div></details>
       <details class="acc"><summary>Almoço</summary><div class="body">
@@ -488,6 +635,7 @@
       <details class="acc"><summary>Receitas</summary><div class="body">${P.receitas.map((r) => `<div class="opt rec"><b>${esc(r.t)}</b><p><b style="display:inline">Ingredientes:</b> ${esc(r.ing)}</p><p><b style="display:inline">Preparo:</b> ${esc(r.prep)}</p></div>`).join('')}</div></details>
       <details class="acc"><summary>Sugestões de produtos</summary><div class="body">${P.produtos.map(([g, l]) => `<h3>${esc(g)}</h3><ul class="bul">${l.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}</div></details>
       <p class="credit">Plano da nutricionista Suzyane Rela Moraes (CRN2 14455D). Em caso de dúvida, fale com ela.</p>`;
+    remUI();
   }
 
   /* ---------- Eventos gerais ---------- */
